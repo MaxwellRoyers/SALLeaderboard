@@ -10,6 +10,7 @@ export class LeaderboardAccessError extends Error {}
 export function parseLeaderboard(data) {
   return Object.entries(data || {})
     .map(([key, value]) => ({
+      id: key,
       name: String(value?.name || key),
       score: Number(value?.score),
     }))
