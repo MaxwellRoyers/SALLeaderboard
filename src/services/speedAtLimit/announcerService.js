@@ -6,6 +6,10 @@ import { fetchLeaderboard } from './leaderboardService.js';
 const CHANNELS_KEY = 'temp:speedatlimit:channels';
 const SCORES_KEY = 'temp:speedatlimit:scores';
 const MAX_LINES = 20;
+const MAX_CARDS = 5;
+const MEDALS = ['🥇', '🥈', '🥉'];
+const PODIUM_COLORS = [0xf1c40f, 0xbdc3c7, 0xcd7f32];
+const DEFAULT_COLOR = 0xe67e22;
 
 let running = false;
 
@@ -30,12 +34,59 @@ export function findChanges(previous, entries) {
     .filter((entry) => entry.oldScore !== entry.score);
 }
 
-function formatChange({ name, score, oldScore, position }) {
-  const player = `**${escapeMarkdown(name.slice(0, 32), { maskedLink: true })}**`;
-  const points = score.toLocaleString('es-ES');
-  return oldScore === null
-    ? `🆕 ${player} entra en el puesto #${position} con ${points} pts`
-    : `🔄 ${player}: ${oldScore.toLocaleString('es-ES')} → ${points} pts (puesto #${position})`;
+const formatPoints = (score) => score.toLocaleString('es-ES');
+const formatName = (name) => escapeMarkdown(name.slice(0, 32), { maskedLink: true });
+const formatRank = (position) => (MEDALS[position - 1] ? `${MEDALS[position - 1]} #${position}` : `#${position}`);
+
+/** Large card for a single player. */
+function buildCard({ name, score, oldScore, position }, total, icon) {
+  const isNew = oldScore === null;
+  const fields = [
+    { name: '🏆 Puesto', value: `**${formatRank(position)}** de ${total}`, inline: true },
+    { name: '⚡ Puntuación', value: `**${formatPoints(score)}** pts`, inline: true },
+  ];
+
+  if (!isNew) {
+    const difference = score - oldScore;
+    fields.push({
+      name: difference > 0 ? '📈 Mejora' : '📉 Cambio',
+      value: `**${difference > 0 ? '+' : ''}${formatPoints(difference)}** pts\nAntes: ${formatPoints(oldScore)}`,
+      inline: true,
+    });
+  }
+
+  const embed = new EmbedBuilder()
+    .setAuthor({ name: 'SPEED AT LIMIT', iconURL: icon })
+    .setTitle(isNew ? '🆕 ¡Nuevo piloto en la tabla!' : '🔥 ¡Puntuación actualizada!')
+    .setDescription(`## ${formatName(name)}`)
+    .addFields(fields)
+    .setColor(PODIUM_COLORS[position - 1] ?? DEFAULT_COLOR)
+    .setFooter({ text: '🏁 Usa /salleaderboard ver para ver el ranking' })
+    .setTimestamp();
+
+  if (icon) embed.setThumbnail(icon);
+  return embed;
+}
+
+/** Compact list used when many players change at once. */
+function buildSummary(changes, icon) {
+  const lines = changes.slice(0, MAX_LINES).map(({ name, score, oldScore, position }) => {
+    const points =
+      oldScore === null
+        ? `🆕 ${formatPoints(score)} pts`
+        : `${formatPoints(oldScore)} ➜ **${formatPoints(score)}** pts`;
+    return `\`#${position}\` **${formatName(name)}** · ${points}`;
+  });
+  if (changes.length > MAX_LINES) {
+    lines.push(`…y ${changes.length - MAX_LINES} cambios más.`);
+  }
+
+  return new EmbedBuilder()
+    .setAuthor({ name: 'SPEED AT LIMIT', iconURL: icon })
+    .setTitle(`🏁 ${changes.length} puntuaciones nuevas`)
+    .setDescription(lines.join('\n'))
+    .setColor(DEFAULT_COLOR)
+    .setTimestamp();
 }
 
 export async function checkLeaderboardChanges(client) {
@@ -61,21 +112,17 @@ export async function checkLeaderboardChanges(client) {
     // Saved before sending so a failing channel cannot cause repeated messages.
     await client.db.set(SCORES_KEY, { ...previous, ...current });
 
-    const lines = changes.slice(0, MAX_LINES).map(formatChange);
-    if (changes.length > MAX_LINES) {
-      lines.push(`…y ${changes.length - MAX_LINES} cambios más.`);
-    }
-    const embed = new EmbedBuilder()
-      .setTitle('🏁 Speed At Limit - Nuevas puntuaciones')
-      .setColor('#e67e22')
-      .setDescription(lines.join('\n'))
-      .setTimestamp();
+    const icon = client.user?.displayAvatarURL();
+    const embeds =
+      changes.length <= MAX_CARDS
+        ? changes.map((change) => buildCard(change, entries.length, icon))
+        : [buildSummary(changes, icon)];
 
     const channels = await client.db.get(CHANNELS_KEY, {});
     for (const channelId of Object.values(channels)) {
       try {
         const channel = await client.channels.fetch(channelId);
-        await channel.send({ embeds: [embed] });
+        await channel.send({ embeds });
       } catch (error) {
         logger.warn(`Could not announce leaderboard changes in channel ${channelId}: ${error.message}`);
       }
